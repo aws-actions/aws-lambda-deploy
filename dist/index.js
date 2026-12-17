@@ -8,12 +8,15 @@ const core = __nccwpck_require__(2186);
 const { LambdaClient, CreateFunctionCommand, GetFunctionConfigurationCommand, UpdateFunctionConfigurationCommand, UpdateFunctionCodeCommand, waitUntilFunctionUpdated } = __nccwpck_require__(6584);
 const { S3Client, PutObjectCommand, CreateBucketCommand, HeadBucketCommand, PutBucketEncryptionCommand, PutPublicAccessBlockCommand, PutBucketVersioningCommand} = __nccwpck_require__(9250);
 const { STSClient, GetCallerIdentityCommand } = __nccwpck_require__(2209);
+const crypto = __nccwpck_require__(6113);
 const fs = __nccwpck_require__(3292);
+const os = __nccwpck_require__(2037);
 const path = __nccwpck_require__(1017);
 const AdmZip = __nccwpck_require__(6761);
 const validations = __nccwpck_require__(5764);
 const { version } = __nccwpck_require__(4147);
 async function run() {
+  let finalZipPath = null;
   try {
 
     // Receiving and validating inputs
@@ -70,7 +73,6 @@ async function run() {
     }
 
     // Creating zip file (only for Zip package type)
-    let finalZipPath = null;
     if (packageType === 'Zip') {
       core.info(`Packaging code artifacts from ${codeArtifactsDir}`);
       finalZipPath = await packageCodeArtifacts(codeArtifactsDir);
@@ -201,23 +203,88 @@ async function run() {
     if (error.stack) {
       core.debug(error.stack);
     }
+  } finally {
+    if (finalZipPath) {
+      try {
+        await fs.rm(finalZipPath, { force: true });
+      } catch (error) {
+        core.debug(`Failed to remove ${finalZipPath}: ${error.message}`);
+      }
+    }
   }
 }
 
 // Helper functions for zip files
-async function packageCodeArtifacts(artifactsDir) {
-  const tempDir = path.join((__nccwpck_require__(2037).tmpdir)(), `lambda-temp-${Date.now()}`);
-  const zipPath = path.join((__nccwpck_require__(2037).tmpdir)(), `lambda-function-${Date.now()}.zip`);
+function isPathInside(parentDir, candidatePath) {
+  const relativePath = path.relative(parentDir, candidatePath);
+  return relativePath === '' ||
+    (relativePath !== '..' && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath));
+}
 
-  try {
-    await fs.rm(tempDir, { recursive: true, force: true });
-  } catch (e) {
-    core.info(`Failed to remove directory ${tempDir}, continuing: ${e}`);
+function isGitMetadata(name) {
+  return name.toLowerCase() === '.git';
+}
+
+// Adds the contents of dir to the ZIP. dir must be a real path inside rootDir.
+// Symbolic links are packaged as the content they point to, and only when
+// that content is also inside rootDir.
+async function addDirectoryToZip(zip, rootDir, dir, zipDir, ancestorDirs) {
+  const names = (await fs.readdir(dir)).sort();
+
+  for (const name of names) {
+    const zipEntryPath = `${zipDir}${name}`;
+
+    if (isGitMetadata(name)) {
+      core.info(`Skipping Git metadata: ${zipEntryPath}`);
+      continue;
+    }
+
+    let sourcePath = path.join(dir, name);
+    // The name adm-zip would derive from the path, so a link is stored under its own name.
+    const entryName = path.win32.basename(path.win32.normalize(sourcePath));
+    let stats = await fs.lstat(sourcePath);
+
+    if (stats.isSymbolicLink()) {
+      try {
+        sourcePath = await fs.realpath(sourcePath);
+      } catch (error) {
+        throw new Error(`Symbolic link '${zipEntryPath}' cannot be resolved: ${error.message}`);
+      }
+
+      if (!isPathInside(rootDir, sourcePath)) {
+        throw new Error(
+          `Security error: Symbolic link '${zipEntryPath}' resolves to '${sourcePath}' which is outside the code artifacts directory '${rootDir}'. ` +
+          `Replace the link with a copy of its target before deploying.`
+        );
+      }
+      if (path.relative(rootDir, sourcePath).split(path.sep).some(isGitMetadata)) {
+        throw new Error(`Security error: Symbolic link '${zipEntryPath}' resolves to Git metadata at '${sourcePath}'.`);
+      }
+
+      stats = await fs.stat(sourcePath);
+    }
+
+    if (stats.isDirectory()) {
+      if (ancestorDirs.includes(sourcePath)) {
+        throw new Error(`Symbolic link '${zipEntryPath}' points to one of its own parent directories.`);
+      }
+      // Top-level directories have never had an entry of their own, only their contents.
+      if (zipDir !== '') {
+        zip.addLocalFile(sourcePath, zipDir, entryName);
+      }
+      await addDirectoryToZip(zip, rootDir, sourcePath, `${zipEntryPath}/`, [...ancestorDirs, sourcePath]);
+    } else if (stats.isFile()) {
+      zip.addLocalFile(sourcePath, zipDir, entryName);
+    } else {
+      throw new Error(`'${zipEntryPath}' is not a regular file or directory and cannot be packaged`);
+    }
   }
+}
+
+async function packageCodeArtifacts(artifactsDir) {
+  let zipPath = null;
 
   try {
-    await fs.mkdir(tempDir, { recursive: true });
-
     const workingDir = process.cwd();
 
     if (!artifactsDir) {
@@ -226,51 +293,50 @@ async function packageCodeArtifacts(artifactsDir) {
 
     const resolvedArtifactsDir = validations.validateAndResolvePath(artifactsDir, workingDir);
 
-    core.info(`Copying artifacts from ${resolvedArtifactsDir} to ${tempDir}`);
-
     try {
       await fs.access(resolvedArtifactsDir);
     } catch (error) {
       throw new Error(`Code artifacts directory '${resolvedArtifactsDir}' does not exist or is not accessible: ${error.message}`);
     }
 
-    const sourceFiles = await fs.readdir(resolvedArtifactsDir);
+    // The path check above only compares strings, so resolve links before trusting it.
+    const realWorkingDir = await fs.realpath(workingDir);
+    const realArtifactsDir = await fs.realpath(resolvedArtifactsDir);
+
+    if (!isPathInside(realWorkingDir, realArtifactsDir)) {
+      throw new Error(
+        `Security error: Code artifacts directory '${resolvedArtifactsDir}' resolves to '${realArtifactsDir}' which is outside the allowed directory '${realWorkingDir}'.`
+      );
+    }
+
+    if (path.relative(realWorkingDir, realArtifactsDir).split(path.sep).some(isGitMetadata)) {
+      throw new Error(`Security error: Code artifacts directory '${resolvedArtifactsDir}' resolves to Git metadata at '${realArtifactsDir}'.`);
+    }
+
+    const sourceFiles = await fs.readdir(realArtifactsDir);
 
     if (sourceFiles.length === 0) {
       throw new Error(`Code artifacts directory '${resolvedArtifactsDir}' is empty, no files to package`);
     }
 
-    core.info(`Found ${sourceFiles.length} files/directories to copy`);
-
-    for (const file of sourceFiles) {
-      const sourcePath = path.join(resolvedArtifactsDir, file);
-      const destPath = path.join(tempDir, file);
-
-      core.info(`Copying ${sourcePath} to ${destPath}`);
-
-      await fs.cp(
-        sourcePath,
-        destPath,
-        { recursive: true }
-      );
-    }
+    core.info(`Found ${sourceFiles.length} files/directories to package from ${realArtifactsDir}`);
 
     core.info('Creating ZIP file with standard options');
     const zip = new AdmZip();
 
-    const tempFiles = await fs.readdir(tempDir, { withFileTypes: true });
+    await addDirectoryToZip(zip, realArtifactsDir, realArtifactsDir, '', [realArtifactsDir]);
 
-    for (const file of tempFiles) {
-      const fullPath = path.join(tempDir, file.name);
-
-      if (file.isDirectory()) {
-        core.info(`Adding directory: ${file.name}`);
-        zip.addLocalFolder(fullPath, file.name);
-      } else {
-        core.info(`Adding file: ${file.name}`);
-        zip.addLocalFile(fullPath);
-      }
+    if (zip.getEntryCount() === 0) {
+      throw new Error(`Code artifacts directory '${resolvedArtifactsDir}' contains no files to package`);
     }
+
+    // Entries have always carried the packaging time, not the source files' times.
+    const packagedAt = new Date();
+    for (const entry of zip.getEntries()) {
+      entry.header.time = packagedAt;
+    }
+
+    zipPath = path.join(os.tmpdir(), `lambda-function-${crypto.randomUUID()}.zip`);
 
     core.info('Writing ZIP file with standard options');
     zip.writeZip(zipPath);
@@ -292,6 +358,13 @@ async function packageCodeArtifacts(artifactsDir) {
 
     return zipPath;
   } catch (error) {
+    if (zipPath) {
+      try {
+        await fs.rm(zipPath, { force: true });
+      } catch (cleanupError) {
+        core.debug(`Failed to remove ${zipPath}: ${cleanupError.message}`);
+      }
+    }
     core.error(`Failed to package artifacts: ${error.message}`);
     throw error;
   }

@@ -179,6 +179,14 @@ Below are two commonly used Build examples for Node.js and Python:
           python -m build
 ```
 
+## What Gets Packaged
+
+For zip file deployments, the action packages everything inside `code-artifacts-dir`, with two exceptions that keep credentials on the runner out of the deployment package.
+
+Git metadata is never packaged. Any file or directory named `.git`, in any letter case, is skipped at every depth, because `actions/checkout` stores its access token in `.git/config` by default and anyone with `lambda:GetFunction` on the function can download the deployment package. If your workflow does not need to push or fetch after checkout, we also recommend setting `persist-credentials: false` on `actions/checkout` so that the token is never written to disk.
+
+Symbolic links are packaged as a copy of the file or directory they point to, and only when that target is inside `code-artifacts-dir`. A link that points anywhere else, or at Git metadata, fails the deployment with an error that names the link, since following it could copy files from the runner, such as the environment of the deploy step, into the function. The same applies when `code-artifacts-dir` is itself a link that leads outside the workspace. If your build output links to files elsewhere in the repository, which some monorepo and workspace layouts do, have your build step copy those files into the artifacts directory, and run that step before the one that configures AWS credentials.
+
 ## Inputs
 
 | Name | Description | Required | Default |
