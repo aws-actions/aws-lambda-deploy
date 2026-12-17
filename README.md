@@ -52,7 +52,7 @@ jobs:
         # The role-to-assume should be the ARN of the IAM role you created for GitHub Actions OIDC
 
     - name: Deploy Lambda Function
-      uses: aws-actions/aws-lambda-deploy@v1.1.0
+      uses: aws-actions/aws-lambda-deploy@v1.2.0
       with:
         function-name: my-function-name
         code-artifacts-dir: my-code-artifacts-dir
@@ -86,7 +86,7 @@ Function configuration will be updated using the [UpdateFunctionConfiguration](h
 As a first step, [GetFunctionConfiguration](https://docs.aws.amazon.com/lambda/latest/api/API_GetFunctionConfiguration.html) is called to perform a diff between the provided configuration parameters and the configuration of the currently deployed function. If there is no change, UpdateFunctionConfiguration will not be called.
 ```yaml
       - name: Update Lambda configuration
-        uses: aws-actions/aws-lambda-deploy@v1.1.0
+        uses: aws-actions/aws-lambda-deploy@v1.2.0
         with:
           function-name: my-function-name
           code-artifacts-dir: my-code-artifacts-dir
@@ -99,7 +99,7 @@ As a first step, [GetFunctionConfiguration](https://docs.aws.amazon.com/lambda/l
 For zip file deployments, you can optionally store code artifacts in S3 instead of direct `.zip` file upload. Note: This method is only available for zip deployments, not container images.
 ```yaml
       - name: Deploy Lambda function via S3
-        uses: aws-actions/aws-lambda-deploy@v1.1.0
+        uses: aws-actions/aws-lambda-deploy@v1.2.0
         with:
           function-name: my-function-name
           code-artifacts-dir: my-code-artifacts-dir
@@ -111,7 +111,7 @@ For zip file deployments, you can optionally store code artifacts in S3 instead 
 Validate parameters and permissions without any function code or configuration modifications.
 ```yaml
       - name: Deploy on dry run mode
-        uses: aws-actions/aws-lambda-deploy@v1.1.0
+        uses: aws-actions/aws-lambda-deploy@v1.2.0
         with:
           function-name: my-function-name
           code-artifacts-dir: my-code-artifacts-dir
@@ -142,7 +142,7 @@ Deploy Lambda functions using container images from Amazon ECR. See [aws-actions
           echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
 
       - name: Deploy Lambda function with container image
-        uses: aws-actions/aws-lambda-deploy@v1.1.0
+        uses: aws-actions/aws-lambda-deploy@v1.2.0
         with:
           function-name: my-container-function
           package-type: Image  # Required: Indicates container deployment (not zip)
