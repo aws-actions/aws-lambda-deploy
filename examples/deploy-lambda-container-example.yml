@@ -91,7 +91,7 @@ jobs:
         echo "image=$ECR_REGISTRY/${{ env.ECR_REPOSITORY }}:$IMAGE_TAG" >> $GITHUB_OUTPUT
 
     - name: Deploy Lambda Function with Container Image
-      uses: aws-actions/aws-lambda-deploy@v1.1.0
+      uses: aws-actions/aws-lambda-deploy@v1.2.0
       with:
         function-name: ${{ env.LAMBDA_FUNCTION_NAME }}
         package-type: Image  # Required: Indicates container deployment (not zip)
