@@ -39,6 +39,8 @@ jobs:
     name: Deploy
     runs-on: ubuntu-latest
     environment: production
+    env:
+      AWS_REGION: us-east-1 # Set this to the region of your Lambda function
 
     steps:
     - name: Checkout
